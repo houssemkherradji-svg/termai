@@ -23,6 +23,7 @@ from .config import (
     config_path,
     sessions_dir,
 )
+from .prompts import MODES
 from .providers.anthropic import AnthropicProvider
 from .providers.base import Provider, ProviderError
 from .providers.openai_compat import OpenAICompatProvider
@@ -109,14 +110,21 @@ def make_provider(
 
 
 # ---------------------------------------------------------------------------
-def _banner(cfg: Config, provider: Provider, cwd: str, tools_enabled: bool, session_name: str) -> None:
+def _banner(
+    cfg: Config,
+    provider: Provider,
+    cwd: str,
+    tools_enabled: bool,
+    session_name: str,
+    mode: str,
+) -> None:
     tools_state = "[green]on[/green]" if tools_enabled else "[yellow]off[/yellow]"
     body = (
         f"[bold]termai[/bold] [dim]v{__version__}[/dim]\n"
         f"[dim]provider:[/dim] {provider.name}   "
         f"[dim]model:[/dim] {provider.model}\n"
         f"[dim]cwd:[/dim] {cwd}\n"
-        f"[dim]tools:[/dim] {tools_state}   "
+        f"[dim]mode:[/dim] {mode}   [dim]tools:[/dim] {tools_state}\n"
         f"[dim]auto-approve:[/dim] {cfg.auto_approve}   "
         f"[dim]session:[/dim] {session_name}\n"
         f"[dim]type[/dim] /help [dim]for commands, /exit to quit[/dim]"
@@ -136,6 +144,7 @@ def _help() -> None:
 | `/new` | Start a fresh conversation |
 | `/tools` | List available tools |
 | `/model` | Show the current provider/model |
+| `/mode [name]` | Show or switch mode: general, programmer, hacker, reverse |
 | `/session [name]` | Show or rename the current session |
 | `/clear` | Clear the screen |
 | `/exit`, `/quit` | Leave termai |
@@ -179,6 +188,26 @@ def _handle_command(
             f"[dim]provider:[/dim] {state['provider'].name}   "
             f"[dim]model:[/dim] {state['provider'].model}"
         )
+        return True, False
+    if command == "mode":
+        agent = state.get("agent")
+        if argument:
+            if argument in MODES:
+                if agent is not None:
+                    agent.mode = argument
+                state["mode"] = argument
+                console.print(f"[green]Mode set to '{argument}'.[/green]")
+            else:
+                console.print(
+                    f"[yellow]Unknown mode '{argument}'. "
+                    f"Available: {', '.join(MODES)}[/yellow]"
+                )
+        else:
+            current = state.get("mode", "general")
+            console.print(
+                f"[dim]current mode:[/dim] {current}\n"
+                f"[dim]available:[/dim] {', '.join(MODES)}"
+            )
         return True, False
     if command == "session":
         if argument:
@@ -259,15 +288,18 @@ def run_chat(cfg: Config, args: argparse.Namespace) -> int:
         on_event=on_event,
         messages=messages,
         os_name=platform.system(),
+        mode=args.mode,
     )
 
     state: Dict[str, Any] = {
         "messages": agent.messages,
         "session": session_name,
         "provider": provider,
+        "agent": agent,
+        "mode": args.mode,
     }
 
-    _banner(cfg, provider, cwd, not args.no_tools, session_name)
+    _banner(cfg, provider, cwd, not args.no_tools, session_name, args.mode)
 
     while True:
         try:
@@ -423,6 +455,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--session",
         help="Session name to save/resume.",
+    )
+    parser.add_argument(
+        "--mode",
+        choices=list(MODES),
+        default="general",
+        help="Agent mode: general, programmer, hacker or reverse.",
     )
 
     subparsers = parser.add_subparsers(dest="command")

@@ -5,27 +5,9 @@ from __future__ import annotations
 from typing import Any, Callable, Dict, List, Optional
 
 from .config import Config
+from .prompts import build_system_prompt
 from .providers.base import Provider
 from . import tools as tools_module
-
-SYSTEM_PROMPT = """You are termai, an AI agent running inside the user's terminal.
-You help with coding, debugging, refactoring, explaining code and running commands.
-
-Working directory: {cwd}
-Operating system: {os_name}
-
-You have tools to read/write/edit files, list directories, search with globs,
-run shell commands and fetch web pages. Use them whenever they help you give a
-correct, verified answer instead of guessing.
-
-Guidelines:
-- Be concise and direct. Prefer short explanations, then act.
-- Read a file before editing it. Prefer edit_file over rewriting whole files.
-- After changing code, run the relevant tests or commands when possible.
-- Never invent file contents or command output. If unsure, inspect.
-- Ask before destructive or irreversible actions (deleting data, force-push, rm -rf).
-- When a task is complete, summarize what changed and how it was verified.
-"""
 
 
 class Agent:
@@ -40,6 +22,7 @@ class Agent:
         on_event: Optional[Callable[..., None]] = None,
         messages: Optional[List[Dict[str, Any]]] = None,
         os_name: str = "unknown",
+        mode: str = "general",
     ) -> None:
         self.provider = provider
         self.config = config
@@ -49,10 +32,11 @@ class Agent:
         self.on_event = on_event or (lambda *args, **kwargs: None)
         self.messages: List[Dict[str, Any]] = messages or []
         self.os_name = os_name
+        self.mode = mode
 
     # -- system prompt ---------------------------------------------------
     def system_prompt(self) -> str:
-        return SYSTEM_PROMPT.format(cwd=self.cwd, os_name=self.os_name)
+        return build_system_prompt(self.mode, self.cwd, self.os_name)
 
     # -- one user turn ---------------------------------------------------
     def run(self, user_text: str) -> str:

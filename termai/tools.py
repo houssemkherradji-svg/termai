@@ -1,4 +1,4 @@
-"""Tools the agent can call: files, shell and web.
+"""Tools the agent can call: files, shell, web, binaries and knowledge.
 
 Every tool returns a plain string observation. Errors are returned as text so
 the model can recover instead of crashing the session.
@@ -6,10 +6,13 @@ the model can recover instead of crashing the session.
 
 from __future__ import annotations
 
-import fnmatch
+import hashlib
 import html
+import os
 import re
+import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
@@ -17,6 +20,9 @@ import httpx
 
 MAX_OBSERVATION_CHARS = 20_000
 MAX_GLOB_RESULTS = 200
+
+KNOWLEDGE_DIR = Path(__file__).parent / "knowledge"
+GHIDRA_SCRIPT_DIR = Path(__file__).parent / "ghidra_scripts"
 
 Confirm = Callable[[str], bool]
 
@@ -131,6 +137,86 @@ TOOL_SPECS: List[Dict[str, Any]] = [
             "required": ["url"],
         },
     },
+    {
+        "name": "knowledge",
+        "description": (
+            "Search or read the built-in knowledge base of cheatsheets "
+            "(security recon, web/network security, privesc, reverse "
+            "engineering, Ghidra, Python, Git). Pass topic to read a page, "
+            "query to search, or neither to list topics."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "topic": {"type": "string", "description": "Topic name, e.g. 'ghidra'."},
+                "query": {"type": "string", "description": "Text to search for."},
+            },
+        },
+    },
+    {
+        "name": "file_info",
+        "description": "Return file type, size and SHA-256 hash (useful for triage).",
+        "parameters": {
+            "type": "object",
+            "properties": {"path": {"type": "string", "description": "File path."}},
+            "required": ["path"],
+        },
+    },
+    {
+        "name": "strings_extract",
+        "description": "Extract printable strings from a binary file (RE triage).",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "File path."},
+                "min_len": {"type": "integer", "description": "Min string length.", "default": 6},
+                "max_items": {"type": "integer", "description": "Max strings to return.", "default": 300},
+            },
+            "required": ["path"],
+        },
+    },
+    {
+        "name": "binary_info",
+        "description": (
+            "Show binary headers/sections using readelf (ELF) or objdump. "
+            "Useful to identify architecture, PIE, sections and protections."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {"path": {"type": "string", "description": "Binary path."}},
+            "required": ["path"],
+        },
+    },
+    {
+        "name": "disassemble",
+        "description": (
+            "Disassemble a binary with objdump (Intel syntax). Optionally limit "
+            "to one symbol/function."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Binary path."},
+                "symbol": {"type": "string", "description": "Optional function name."},
+            },
+            "required": ["path"],
+        },
+    },
+    {
+        "name": "ghidra_analyze",
+        "description": (
+            "Analyze a binary with Ghidra headless and return its function list. "
+            "Requires Ghidra (set GHIDRA_HOME or have analyzeHeadless on PATH)."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Binary path."},
+                "timeout": {"type": "integer", "description": "Seconds (default 300).", "default": 300},
+            },
+            "required": ["path"],
+        },
+    },
 ]
 
 
@@ -144,7 +230,7 @@ def _truncate(text: str, limit: int = MAX_OBSERVATION_CHARS) -> str:
 
 
 def _resolve(path: str, cwd: str, allow_outside_cwd: bool) -> Path:
-    candidate = Path(path)
+    candidate = Path(path).expanduser()
     if not candidate.is_absolute():
         candidate = Path(cwd) / candidate
     candidate = candidate.resolve()
@@ -171,7 +257,7 @@ def _strip_html(text: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# tool implementations
+# file / shell / web tools
 # ---------------------------------------------------------------------------
 def _read_file(args: Dict[str, Any], cwd: str, allow_outside_cwd: bool) -> str:
     path = _resolve(str(args["path"]), cwd, allow_outside_cwd)
@@ -326,6 +412,245 @@ def _web_fetch(args: Dict[str, Any]) -> str:
 
 
 # ---------------------------------------------------------------------------
+# knowledge base
+# ---------------------------------------------------------------------------
+def _knowledge_topics() -> List[str]:
+    if not KNOWLEDGE_DIR.is_dir():
+        return []
+    return sorted(path.stem for path in KNOWLEDGE_DIR.glob("*.md"))
+
+
+def _knowledge(args: Dict[str, Any]) -> str:
+    topic = str(args.get("topic") or "").strip().lower()
+    query = str(args.get("query") or "").strip()
+    topics = _knowledge_topics()
+    if not topics:
+        raise ToolError("Knowledge base not found in this installation.")
+
+    if topic:
+        if topic not in topics:
+            raise ToolError(
+                f"Unknown topic '{topic}'. Available: {', '.join(topics)}"
+            )
+        return _truncate((KNOWLEDGE_DIR / f"{topic}.md").read_text(encoding="utf-8"))
+
+    if not query:
+        return "Available topics:\n" + "\n".join(f"- {name}" for name in topics)
+
+    results: List[str] = []
+    needle = query.lower()
+    for name in topics:
+        text = (KNOWLEDGE_DIR / f"{name}.md").read_text(encoding="utf-8")
+        for number, line in enumerate(text.splitlines(), 1):
+            if needle in line.lower():
+                results.append(f"{name}:{number}: {line.strip()}")
+                if len(results) >= 100:
+                    break
+        if len(results) >= 100:
+            break
+    if not results:
+        return f"No matches for {query!r}."
+    return _truncate("\n".join(results))
+
+
+# ---------------------------------------------------------------------------
+# reverse-engineering tools
+# ---------------------------------------------------------------------------
+def _file_info(args: Dict[str, Any], cwd: str, allow_outside_cwd: bool) -> str:
+    path = _resolve(str(args["path"]), cwd, allow_outside_cwd)
+    if not path.is_file():
+        raise ToolError(f"File not found: {args['path']}")
+
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+
+    file_type = "unknown"
+    file_bin = shutil.which("file")
+    if file_bin:
+        try:
+            result = subprocess.run(
+                [file_bin, "-b", str(path)],
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            if result.stdout.strip():
+                file_type = result.stdout.strip()
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+    size = path.stat().st_size
+    return (
+        f"path: {args['path']}\n"
+        f"size: {size} bytes\n"
+        f"sha256: {digest.hexdigest()}\n"
+        f"type: {file_type}"
+    )
+
+
+def _strings_extract(args: Dict[str, Any], cwd: str, allow_outside_cwd: bool) -> str:
+    path = _resolve(str(args["path"]), cwd, allow_outside_cwd)
+    if not path.is_file():
+        raise ToolError(f"File not found: {args['path']}")
+    min_len = max(4, min(int(args.get("min_len") or 6), 64))
+    max_items = max(1, int(args.get("max_items") or 300))
+    try:
+        data = path.read_bytes()
+    except OSError as exc:
+        raise ToolError(f"Could not read {args['path']}: {exc}") from exc
+
+    pattern = re.compile(rb"[\x20-\x7e]{%d,}" % min_len)
+    found = [match.group().decode("latin-1") for match in pattern.finditer(data)]
+    shown = found[:max_items]
+    suffix = ""
+    if len(found) > len(shown):
+        suffix = f"\n... ({len(found)} strings total, showing {len(shown)})"
+    return _truncate("\n".join(shown) + suffix)
+
+
+def _binary_info(args: Dict[str, Any], cwd: str, allow_outside_cwd: bool) -> str:
+    path = _resolve(str(args["path"]), cwd, allow_outside_cwd)
+    if not path.is_file():
+        raise ToolError(f"File not found: {args['path']}")
+
+    outputs: List[str] = []
+    readelf = shutil.which("readelf")
+    if readelf:
+        try:
+            result = subprocess.run(
+                [readelf, "-h", "-l", "-S", str(path)],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            if result.returncode == 0 and result.stdout.strip():
+                outputs.append(result.stdout)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+    if not outputs:
+        objdump = shutil.which("objdump")
+        if objdump:
+            try:
+                result = subprocess.run(
+                    [objdump, "-f", "-h", str(path)],
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                )
+                if result.stdout.strip():
+                    outputs.append(result.stdout)
+                elif result.stderr.strip():
+                    outputs.append(result.stderr)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+
+    if not outputs:
+        raise ToolError("Neither readelf nor objdump produced output (not installed?).")
+    return _truncate("\n".join(outputs))
+
+
+def _disassemble(args: Dict[str, Any], cwd: str, allow_outside_cwd: bool) -> str:
+    path = _resolve(str(args["path"]), cwd, allow_outside_cwd)
+    if not path.is_file():
+        raise ToolError(f"File not found: {args['path']}")
+    objdump = shutil.which("objdump")
+    if not objdump:
+        raise ToolError("objdump is not installed.")
+
+    command = [objdump, "-d", "-M", "intel"]
+    symbol = str(args.get("symbol") or "").strip()
+    if symbol:
+        command.append(f"--disassemble={symbol}")
+    command.append(str(path))
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ToolError(f"objdump failed: {exc}") from exc
+    output = result.stdout or result.stderr
+    if not output.strip():
+        raise ToolError("objdump returned no output.")
+    return _truncate(output)
+
+
+def _find_ghidra() -> Optional[Path]:
+    env = os.environ.get("GHIDRA_HOME")
+    if env:
+        candidate = Path(env).expanduser() / "support" / "analyzeHeadless"
+        if candidate.is_file():
+            return candidate
+    which = shutil.which("analyzeHeadless")
+    if which:
+        return Path(which)
+    patterns = [
+        Path.home() / "ghidra*",
+        Path.home() / "Bureau" / "ghidra*",
+        Path.home() / "Desktop" / "ghidra*",
+        Path("/opt/ghidra*"),
+        Path("/usr/local/ghidra*"),
+    ]
+    for pattern in patterns:
+        for directory in sorted(pattern.parent.glob(pattern.name)):
+            candidates = [directory / "support" / "analyzeHeadless"]
+            candidates.extend(sorted(directory.glob("*/support/analyzeHeadless")))
+            for candidate in candidates:
+                if candidate.is_file():
+                    return candidate
+    return None
+
+
+def _ghidra_analyze(args: Dict[str, Any], cwd: str, allow_outside_cwd: bool) -> str:
+    path = _resolve(str(args["path"]), cwd, allow_outside_cwd)
+    if not path.is_file():
+        raise ToolError(f"File not found: {args['path']}")
+    analyze = _find_ghidra()
+    if analyze is None:
+        raise ToolError(
+            "Ghidra not found. Install Ghidra and set GHIDRA_HOME, or put "
+            "analyzeHeadless on PATH."
+        )
+    timeout = int(args.get("timeout") or 300)
+    project_dir = tempfile.mkdtemp(prefix="termai-ghidra-")
+    command = [
+        str(analyze),
+        project_dir,
+        "termai_project",
+        "-import",
+        str(path),
+        "-scriptPath",
+        str(GHIDRA_SCRIPT_DIR),
+        "-postScript",
+        "ListFunctions.java",
+        "-deleteProject",
+    ]
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise ToolError(f"Ghidra analysis timed out after {timeout}s.")
+    except OSError as exc:
+        raise ToolError(f"Could not run Ghidra: {exc}") from exc
+    finally:
+        shutil.rmtree(project_dir, ignore_errors=True)
+
+    output = (result.stdout or "") + "\n" + (result.stderr or "")
+    lines = []
+    for line in output.splitlines():
+        index = line.find("FUNC ")
+        if index == -1:
+            index = line.find("TOTAL_FUNCTIONS")
+        if index != -1:
+            lines.append(line[index:].rstrip())
+    if not lines:
+        raise ToolError(
+            "Ghidra produced no function output. Last output:\n"
+            + _truncate(output.strip()[-1500:])
+        )
+    return _truncate("\n".join(lines))
+
+
+# ---------------------------------------------------------------------------
 # public entry point
 # ---------------------------------------------------------------------------
 def execute_tool(
@@ -353,6 +678,18 @@ def execute_tool(
             return _run_shell(arguments, cwd, confirm, auto_approve)
         if name == "web_fetch":
             return _web_fetch(arguments)
+        if name == "knowledge":
+            return _knowledge(arguments)
+        if name == "file_info":
+            return _file_info(arguments, cwd, allow_outside_cwd)
+        if name == "strings_extract":
+            return _strings_extract(arguments, cwd, allow_outside_cwd)
+        if name == "binary_info":
+            return _binary_info(arguments, cwd, allow_outside_cwd)
+        if name == "disassemble":
+            return _disassemble(arguments, cwd, allow_outside_cwd)
+        if name == "ghidra_analyze":
+            return _ghidra_analyze(arguments, cwd, allow_outside_cwd)
         raise ToolError(f"Unknown tool: {name}")
     except ToolError as exc:
         return f"Error: {exc}"

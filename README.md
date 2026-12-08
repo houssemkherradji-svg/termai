@@ -27,14 +27,16 @@ Fixed the off-by-one in the token cursor. Tests now pass (4 passed).
 
 - **Multi-provider** — OpenAI, Anthropic (Claude), and Ollama / any
   OpenAI-compatible endpoint (LM Studio, vLLM, OpenRouter, …).
-- **Real tools** — `read_file`, `write_file`, `edit_file`, `list_dir`, `glob`,
-  `run_shell`, `web_fetch`.
+- **Modes** — `general`, `programmer`, `hacker` (ethical security work) and
+  `reverse` (reverse engineering), each with a tailored system prompt.
+- **Real tools** — files, shell, web, binary triage, disassembly and Ghidra.
+- **Knowledge base** — built-in cheatsheets for recon, web/network security,
+  privesc, reverse engineering, Ghidra, Python and Git.
 - **Safe by default** — writes, edits and shell commands ask for approval;
   file tools are confined to the working directory unless you opt out.
 - **Sessions** — conversations are saved and can be resumed with `--session`.
 - **Nice terminal UI** — markdown rendering and tool-call traces via
   [rich](https://github.com/Textualize/rich).
-- **Small dependency surface** — just `httpx` and `rich`.
 
 ## Install
 
@@ -72,6 +74,29 @@ termai --provider ollama --model llama3.1
 
 Run `termai` with no flags to use the provider stored in your config.
 
+## Modes
+
+Select a mode at startup with `--mode`, or switch at runtime with `/mode`:
+
+```bash
+termai --mode programmer     # senior engineer / pair programmer
+termai --mode hacker         # ethical hacking, authorized engagements only
+termai --mode reverse        # reverse engineering / malware analysis
+termai --mode general        # default, general assistant
+```
+
+| Mode | Focus |
+| --- | --- |
+| `general` | Everyday tasks, coding, research, sysadmin |
+| `programmer` | Reading code, minimal edits, tests, clean design |
+| `hacker` | Scoped pentesting methodology with strict ethics and authorization rules |
+| `reverse` | Triage → static analysis → disassembly/decompilation → IOCs |
+
+> **Ethics:** `hacker` and `reverse` modes are for authorized testing and
+> analysis only. The agent is instructed to confirm scope, refuse unauthorized
+> or destructive requests, and prefer non-destructive checks. You remain
+> responsible for what you run.
+
 ## Providers
 
 | Provider | Flag | Default model | Requires |
@@ -101,6 +126,8 @@ termai --cwd ~/project      # run the agent against another directory
 termai --no-tools           # plain chat, no tool access
 termai -y                   # auto-approve tool actions (use with care)
 termai --session work       # save/resume a named session
+termai --mode reverse       # reverse-engineering mode
+termai --mode hacker        # ethical hacking mode (authorized only)
 termai sessions             # list saved sessions
 termai config init          # create ~/.config/termai/config.json
 termai config show          # show config (API keys masked)
@@ -115,6 +142,7 @@ termai config path          # print the config path
 | `/new` | Start a fresh conversation |
 | `/tools` | List available tools |
 | `/model` | Show current provider/model |
+| `/mode [name]` | Show or switch mode (`general`, `programmer`, `hacker`, `reverse`) |
 | `/session [name]` | Show or rename the session |
 | `/clear` | Clear the screen |
 | `/exit`, `/quit` | Quit |
@@ -164,6 +192,15 @@ The config file is written with `0600` permissions.
 | `glob` | Find files by pattern (`**/*.py`) |
 | `run_shell` | Run a command, returns output + exit code |
 | `web_fetch` | Fetch a URL and return text |
+| `knowledge` | List, read or search the built-in cheatsheets |
+| `file_info` | File type, size and SHA-256 (triage) |
+| `strings_extract` | Extract printable strings from a binary |
+| `binary_info` | ELF/PE headers and sections (`readelf`/`objdump`) |
+| `disassemble` | Disassemble with `objdump` (optionally one symbol) |
+| `ghidra_analyze` | Ghidra headless function listing (set `GHIDRA_HOME`) |
+
+The `ghidra_analyze` tool looks for Ghidra via `GHIDRA_HOME`, `analyzeHeadless`
+on `PATH`, or common install locations. Ghidra 12.x requires a JDK 25.
 
 ## Security
 
@@ -192,9 +229,12 @@ Layout:
 termai/
   cli.py               # argument parsing + interactive loop
   agent.py             # model <-> tool loop
+  prompts.py           # system prompts and modes
   tools.py             # tool specs + implementations
   config.py            # config + env handling
   session.py           # saved conversations
+  knowledge/           # built-in cheatsheets (markdown)
+  ghidra_scripts/      # Ghidra headless scripts
   providers/
     base.py            # shared dataclasses
     openai_compat.py   # OpenAI / Ollama / compatible APIs

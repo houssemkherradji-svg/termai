@@ -78,3 +78,27 @@ def test_shell_runs(tmp_path: Path) -> None:
 def test_unknown_tool(tmp_path: Path) -> None:
     result = run("nope", {}, tmp_path)
     assert "Unknown tool" in result
+
+
+def test_knowledge_lists_reads_and_searches(tmp_path: Path) -> None:
+    listing = run("knowledge", {}, tmp_path)
+    assert "ghidra" in listing
+    assert "reverse-engineering" in listing
+
+    page = run("knowledge", {"topic": "ghidra"}, tmp_path)
+    assert "analyzeHeadless" in page
+
+    search = run("knowledge", {"query": "nmap"}, tmp_path)
+    assert "security-recon" in search or "network-security" in search
+
+
+def test_file_info_and_strings(tmp_path: Path) -> None:
+    sample = tmp_path / "sample.bin"
+    sample.write_bytes(b"\x00\x01secret-string\x00ELF")
+
+    info = run("file_info", {"path": "sample.bin"}, tmp_path)
+    assert "sha256:" in info
+    assert "size:" in info
+
+    strings = run("strings_extract", {"path": "sample.bin", "min_len": 6}, tmp_path)
+    assert "secret-string" in strings
