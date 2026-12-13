@@ -1,4 +1,4 @@
-"""Command line interface for termai."""
+"""Command line interface for cyberai (command: ``termai``)."""
 
 from __future__ import annotations
 
@@ -120,7 +120,7 @@ def _banner(
 ) -> None:
     tools_state = "[green]on[/green]" if tools_enabled else "[yellow]off[/yellow]"
     body = (
-        f"[bold]termai[/bold] [dim]v{__version__}[/dim]\n"
+        f"[bold]cyberai[/bold] [dim]v{__version__}[/dim]\n"
         f"[dim]provider:[/dim] {provider.name}   "
         f"[dim]model:[/dim] {provider.model}\n"
         f"[dim]cwd:[/dim] {cwd}\n"
@@ -147,7 +147,7 @@ def _help() -> None:
 | `/mode [name]` | Show or switch mode: general, programmer, hacker, reverse |
 | `/session [name]` | Show or rename the current session |
 | `/clear` | Clear the screen |
-| `/exit`, `/quit` | Leave termai |
+| `/exit`, `/quit` | Leave cyberai |
 
 Anything else is sent to the model. The agent can read/write files, run shell
 commands (with your approval) and fetch web pages.
@@ -329,7 +329,7 @@ def run_chat(cfg: Config, args: argparse.Namespace) -> int:
             continue
 
         console.print()
-        console.print("[bold green]termai[/bold green]")
+        console.print("[bold green]cyberai[/bold green]")
         console.print(Markdown(reply or "_(no response)_"))
         console.print()
 
@@ -418,7 +418,7 @@ def run_sessions() -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="termai",
-        description="Your own AI agent in the terminal.",
+        description="cyberai - your own AI agent in the terminal.",
     )
     parser.add_argument("--version", action="version", version=f"termai {__version__}")
     parser.add_argument(

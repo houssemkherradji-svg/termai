@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "termai"
-version = "0.2.0"
-description = "Your own AI agent in the terminal. Multi-provider (OpenAI, Anthropic, Ollama) with real tools: files, shell, and web."
+version = "0.2.1"
+description = "cyberai - your own AI agent in the terminal. Multi-provider (OpenAI, Anthropic, Ollama) with coding, security and reverse-engineering tools."
 readme = "README.md"
 requires-python = ">=3.9"
 license = "MIT"

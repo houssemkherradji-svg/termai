@@ -398,7 +398,7 @@ def _web_fetch(args: Dict[str, Any]) -> str:
             url,
             follow_redirects=True,
             timeout=httpx.Timeout(30.0, connect=10.0),
-            headers={"User-Agent": "termai/0.1 (+https://github.com/houssemkherradji-svg/termai)"},
+            headers={"User-Agent": "cyberai/0.2 (+https://github.com/houssemkherradji-svg/termai)"},
         )
     except httpx.HTTPError as exc:
         raise ToolError(f"Could not fetch {url}: {exc}") from exc

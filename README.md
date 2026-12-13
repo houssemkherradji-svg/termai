@@ -1,14 +1,17 @@
-# termai
+# cyberai
 
 **Your own AI agent, right in the terminal.** Multi-provider, with real tools:
 read/write/edit files, run shell commands, search with globs and fetch the web.
 
+> cyberai is the assistant; the CLI command is `termai`.
+
 ```text
 ╭──────────────────────────────────────────────────────╮
-│ termai v0.1.0                                        │
+│ cyberai v0.2.1                                       │
 │ provider: anthropic   model: claude-sonnet-4-5       │
 │ cwd: /home/you/project                               │
-│ tools: on   auto-approve: False   session: session-… │
+│ mode: general   tools: on                            │
+│ auto-approve: False   session: session-…             │
 │ type /help for commands, /exit to quit               │
 ╰──────────────────────────────────────────────────────╯
 
@@ -19,7 +22,7 @@ you › find the bug in src/parser.py and fix it
 ▸ run_shell  {"command": "pytest -q"}
   3 passed, 1 failed [exit code: 1]
 ▸ edit_file  {"path": "src/parser.py", "old_string": "…", "new_string": "…"}
-termai
+cyberai
 Fixed the off-by-one in the token cursor. Tests now pass (4 passed).
 ```
 

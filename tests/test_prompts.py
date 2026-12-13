@@ -15,7 +15,7 @@ def test_all_modes_build() -> None:
 
 def test_unknown_mode_falls_back() -> None:
     prompt = build_system_prompt("does-not-exist", "/tmp", "Linux")
-    assert "termai" in prompt.lower()
+    assert "cyberai" in prompt.lower()
 
 
 def test_hacker_mode_has_ethics() -> None:
